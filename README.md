@@ -1,0 +1,2 @@
+# HixelS
+F-Droid client
