@@ -7,6 +7,8 @@ import android.text.Html
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -21,9 +23,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
-import com.google.android.gms.tasks.Tasks
-import com.google.mlkit.nl.translate.Translation
-import com.google.mlkit.nl.translate.TranslatorOptions
 import kotlinx.coroutines.*
 
 class MainActivity : ComponentActivity() {
@@ -41,6 +40,7 @@ fun Root() {
     var style by remember { mutableStateOf(Style.valueOf(prefs.getString("style", "YOU")!!)) }
     var apps by remember { mutableStateOf(emptyList<App>()) }
     var status by remember { mutableStateOf("loading") }
+    var progress by remember { mutableStateOf<Progress?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<App?>(null) }
@@ -49,15 +49,17 @@ fun Root() {
     LaunchedEffect(reload) {
         status = "loading"
         status = try {
-            apps = withContext(Dispatchers.IO) { loadApps(ctx, reload > 0) }; ""
+            apps = withContext(Dispatchers.IO) { loadApps(ctx, reload > 0) { progress = it } }; ""
         } catch (e: Exception) { "failed" }
+        progress = null
     }
     BackHandler(selected != null || settings) { selected = null; settings = false }
 
     AppTheme(style) {
         Column(Modifier.safeDrawingPadding().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("HixelS", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+                Image(painterResource(R.drawable.wordmark), "HixelS", Modifier.height(30.dp))
+                Spacer(Modifier.weight(1f))
                 TextButton({ settings = !settings; selected = null }) { Text(t(if (settings) "back" else "settings", lang)) }
             }
             val app = selected
@@ -76,7 +78,9 @@ fun Root() {
                 key(app.id, lang) { Detail(app, lang, style) { selected = null } }
             } else {
                 OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text(t("search", lang)) }, singleLine = true)
-                if (status.isNotEmpty()) Text(t(status, lang))
+                if (status == "failed") Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(t("failed", lang)); TextButton({ reload++ }) { Text(t("retry", lang)) }
+                }
                 val shown = remember(apps, query, lang) {
                     apps.filter { it.name.local(lang).contains(query, true) || it.summary.local(lang).contains(query, true) }
                 }
@@ -87,13 +91,31 @@ fun Root() {
                                 AsyncImage(a.iconUrl(lang), null, Modifier.size(48.dp))
                                 Column {
                                     Text(a.name.local(lang), style = MaterialTheme.typography.titleMedium)
-                                    Text(a.summary.local(lang), maxLines = 2)
+                                    val source = a.summary.local(lang)
+                                    val summary by produceState(source, a.id, lang, source) {
+                                        value = source
+                                        if (source.isNotBlank() && lang != "en" && a.summary.keys.none { "$it".startsWith(lang) })
+                                            value = try { translate(source, lang) }
+                                                catch (e: CancellationException) { throw e }
+                                                catch (e: Exception) { source }
+                                    }
+                                    Text(summary, maxLines = 2)
                                 }
                             }
                         }
                     }
                 }
             }
+        }
+        progress?.let { p ->
+            AlertDialog(onDismissRequest = {}, confirmButton = {}, text = {
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    val f = p.fraction
+                    if (f != null) CircularProgressIndicator(progress = { f }, Modifier.size(72.dp))
+                    else CircularProgressIndicator(Modifier.size(72.dp))
+                    Text("${t(p.key, lang)} ${p.detail}")
+                }
+            })
         }
     }
 }
@@ -103,15 +125,6 @@ fun Choice(label: String, on: Boolean, pick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = pick), verticalAlignment = Alignment.CenterVertically) {
         RadioButton(on, pick); Text(label)
     }
-}
-
-fun translate(text: String, target: String): String {
-    val client = Translation.getClient(
-        TranslatorOptions.Builder().setSourceLanguage("en").setTargetLanguage(target).build())
-    try {
-        Tasks.await(client.downloadModelIfNeeded())
-        return text.split("\n").joinToString("\n") { if (it.isBlank()) it else Tasks.await(client.translate(it)) }
-    } finally { client.close() }
 }
 
 @Composable
@@ -147,7 +160,7 @@ fun Detail(app: App, lang: String, style: Style, back: () -> Unit) {
         }) { Text(t("install", lang)) }
         if (!native && lang != "en") OutlinedButton(enabled = !busy, onClick = {
             if (translated != null) translated = null
-            else run { translated = withContext(Dispatchers.IO) { translate(original, lang) } }
+            else run { translated = translate(original, lang) }
         }) { Text(t(if (translated == null) "translate" else "original", lang)) }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (error.isNotEmpty()) Text(error)

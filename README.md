@@ -7,6 +7,6 @@
 
 ## Batasan versi 0.1
 - Tanda tangan index repo belum diverifikasi (hanya HTTPS + SHA-256 APK). Tambahkan sebelum dipakai serius.
-- Terjemahan memakai Google ML Kit (bukan open source).
+- Terjemahan memakai endpoint web Google Translate yang tidak resmi.
 - Liquid Glass berupa efek transparan, tanpa blur/refraksi asli.
 - Belum ada: kategori, notifikasi pembaruan, repo tambahan.

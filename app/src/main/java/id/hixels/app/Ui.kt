@@ -28,6 +28,10 @@ private val words = mapOf(
     "settings" to listOf("Pengaturan", "Settings", "Ajustes", "設定"),
     "refresh" to listOf("Perbarui katalog", "Refresh catalog", "Actualizar catálogo", "一覧を更新"),
     "loading" to listOf("Memuat…", "Loading…", "Cargando…", "読み込み中…"),
+    "download" to listOf("Mengunduh katalog", "Downloading catalog", "Descargando catálogo", "一覧をダウンロード中"),
+    "process" to listOf("Memproses aplikasi:", "Processing apps:", "Procesando apps:", "アプリを処理中:"),
+    "saving" to listOf("Menyimpan katalog", "Saving catalog", "Guardando catálogo", "一覧を保存中"),
+    "retry" to listOf("Coba lagi", "Retry", "Reintentar", "再試行"),
     "failed" to listOf("Gagal", "Failed", "Error", "失敗")
 )
 
