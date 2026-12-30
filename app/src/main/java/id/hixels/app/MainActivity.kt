@@ -22,6 +22,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -153,11 +154,14 @@ fun Root() {
     var page by remember { mutableStateOf("") }
     var chip by remember { mutableStateOf("all") }
     var shelf by remember { mutableStateOf("installed") }
-    var query by remember { mutableStateOf("") }
+    var hide by remember { mutableStateOf(prefs.getBoolean("hide", false)) }
+    var news by remember { mutableStateOf<App?>(null) }
 
+    var all by remember { mutableStateOf(emptyList<App>()) }
+    LaunchedEffect(all, hide) { apps = if (hide) all.filter { it.versions[0].anti.isEmpty() } else all }
     LaunchedEffect(reload) {
         failed = false
-        try { apps = withContext(Dispatchers.IO) { loadApps(ctx, reload > 0) { progress = it } } }
+        try { all = withContext(Dispatchers.IO) { loadApps(ctx, reload > 0) { progress = it } } }
         catch (e: Exception) { failed = true }
         progress = null
     }
@@ -171,15 +175,15 @@ fun Root() {
     }
 
     AppTheme(style) {
-        Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+        Box(Modifier.fillMaxSize().blur(if (progress != null) 14.dp else 0.dp).safeDrawingPadding()) {
             val app = selected
             if (app != null) key(app.id) {
-                Detail(app, lang, installed.containsKey(app.id), app.id in wish, {
+                Detail(app, lang, installed[app.id], app.id in wish, {
                     wish = if (app.id in wish) wish - app.id else wish + app.id
                     prefs.edit().putStringSet("wish", wish).apply()
                 }) { selected = null }
             } else if (page == "updates") {
-                AppList(t("updates", lang), apps.filter { a -> installed[a.id]?.let { it < a.versions[0].code } == true }, lang, open)
+                AppList(t("updates", lang), apps.filter { a -> installed[a.id]?.let { it < a.versions[0].code } == true }, lang, { news = it })
             } else if (page != "") {
                 AppList(t(page, lang), apps.sortedByDescending { if (page == "new") it.added else it.updated }.take(100), lang, open)
             } else when (tab) {
@@ -188,7 +192,7 @@ fun Root() {
                     val pool = remember(apps, chip) { if (chip == "all") apps else apps.filter { chip in it.categories } }
                     val rec = remember(pool) { pool.filter { it.shots.isNotEmpty() }.shuffled().take(12) }
                     val fresh = remember(pool) { pool.sortedByDescending { it.added }.take(12) }
-                    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 110.dp)) {
+                    LazyColumn(contentPadding = PaddingValues(bottom = 110.dp)) { item { Column {
                         Row(Modifier.padding(16.dp, 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(38.dp).clip(RoundedCornerShape(10.dp))) {
                                 Image(painterResource(R.drawable.ic_art), null, Modifier.graphicsLayer { scaleX = 1.4f; scaleY = 1.4f })
@@ -198,22 +202,15 @@ fun Root() {
                             IconButton({ tab = 1; shelf = "installed" }) { Icon(Icons.Rounded.Download, null) }
                             IconButton({ page = "updates" }) { Icon(Icons.Rounded.Notifications, null, tint = Color(0xFFFFD43B)) }
                         }
-                        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            item { Chip(t("all", lang), chip == "all") { chip = "all" } }
-                            item { Chip(t("new", lang), false) { page = "new" } }
-                            items(cats) { Chip(tr(it, lang), chip == it) { chip = it } }
-                        }
+                        Categories(cats, chip, lang, { page = "new" }) { chip = it }
                         if (failed) TextButton({ reload++ }) { Text("${t("failed", lang)} · ${t("retry", lang)}") }
-                        listOf(Triple("rec", rec, "upd"), Triple("new", fresh, "new")).forEach { (key, list, target) ->
-                            Title(t(key, lang)) { page = target }
-                            LazyHorizontalGrid(GridCells.Fixed(2), Modifier.height(164.dp)) {
-                                items(list, key = { it.id }) { AppRow(it, lang, Modifier.width(300.dp), open) }
-                            }
-                        }
-                        Box(Modifier.padding(16.dp).fillMaxWidth().height(130.dp).clip(RoundedCornerShape(24.dp))
-                            .background(Brush.linearGradient(listOf(Color(0xFF4A22F0), Color(0xFF00C8E8)))).padding(20.dp),
-                            contentAlignment = Alignment.CenterStart) {
-                            Text(t("banner", lang), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Color.White)
+                    } }
+                        item { Shelf(t("rec", lang), rec, lang, open) { page = "upd" } }
+                        item { MemeBanner(lang) }
+                        item { Shelf(t("new", lang), fresh, lang, open) { page = "new" } }
+                        if (chip == "all") items(cats) { c ->
+                            val list = remember(apps, c) { apps.filter { c in it.categories }.take(12) }
+                            Shelf(tr(c, lang), list, lang, open) { chip = c }
                         }
                     }
                 }
@@ -223,43 +220,20 @@ fun Root() {
                         listOf("installed", "wish").forEach { Chip(t(it, lang), shelf == it) { shelf = it } }
                     }
                 }
-                2 -> Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 110.dp)) {
-                    Title(t("settings", lang))
-                    val choices = languages.map { (k, v) -> Triple(v, k == lang) { lang = k; prefs.edit().putString("lang", k).apply() } } +
-                        Style.entries.map { s -> Triple(s.label, s == style) { style = s; prefs.edit().putString("theme", s.name).apply() } }
-                    choices.forEach { (label, on, pick) ->
-                        Row(Modifier.fillMaxWidth().clickable { pick() }.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(on, { pick() }); Text(label)
-                        }
-                    }
-                    Button({ reload++; tab = 0 }, Modifier.padding(16.dp)) { Text(t("refresh", lang)) }
-                }
-                else -> Column {
-                    OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(16.dp, 12.dp, 16.dp, 0.dp),
-                        placeholder = { Text(t("search", lang)) }, singleLine = true, shape = CircleShape)
-                    val found = remember(apps, query, lang) {
-                        apps.filter { it.name.local(lang).contains(query, true) || it.summary.local(lang).contains(query, true) }
-                    }
-                    AppList(t("search", lang), found, lang, open)
-                }
+                2 -> Settings(lang, style, hide, { lang = it; prefs.edit().putString("lang", it).apply() },
+                    { style = it; prefs.edit().putString("theme", it.name).apply() },
+                    { hide = it; prefs.edit().putBoolean("hide", it).apply() }) { reload++; tab = 0 }
+                else -> SearchPage(apps, lang, open)
             }
             if (selected == null) NavBar(tab, go, Modifier.align(Alignment.BottomCenter))
         }
-        progress?.let { p ->
-            AlertDialog(onDismissRequest = {}, confirmButton = {}, text = {
-                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    val f = p.fraction
-                    if (f != null) CircularProgressIndicator(progress = { f }, Modifier.size(72.dp))
-                    else CircularProgressIndicator(Modifier.size(72.dp))
-                    Text("${t(p.key, lang)} ${p.detail}")
-                }
-            })
-        }
+        progress?.let { LoadingPanel(it, lang) }
+        news?.let { a -> Changelog(a, lang, { news = null }) { news = null; selected = a } }
     }
 }
 
 @Composable
-fun Detail(app: App, lang: String, installed: Boolean, starred: Boolean, star: () -> Unit, back: () -> Unit) {
+fun Detail(app: App, lang: String, installedCode: Long?, starred: Boolean, star: () -> Unit, back: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var ver by remember { mutableStateOf(app.versions[0]) }
@@ -268,8 +242,19 @@ fun Detail(app: App, lang: String, installed: Boolean, starred: Boolean, star: (
     var translating by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
     val original = remember(lang) { Html.fromHtml(app.desc.local(lang).replace("\n", "<br>"), Html.FROM_HTML_MODE_COMPACT).toString() }
+    var result by remember { mutableStateOf("") }
+    LaunchedEffect(translating, lang) {
+        if (translating) {
+            result = if (lang == "id") "Menerjemahkan…" else "…"
+            result = try { translate(original, lang) }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) { "${t("failed", lang)}: ${e.javaClass.simpleName} ${e.message}" }
+        }
+    }
     val bg = MaterialTheme.colorScheme.background
 
+    val installed = installedCode != null
+    var ask by remember { mutableStateOf("") }
     fun install() = scope.launch {
         busy = "0%"; error = ""
         try {
@@ -304,22 +289,17 @@ fun Detail(app: App, lang: String, installed: Boolean, starred: Boolean, star: (
             }
         }
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Button({ install() }, Modifier.width(180.dp).height(48.dp), enabled = busy == "") { Text(busy.ifEmpty { t("install", lang) }) }
+            Button({ ask = if (installedCode != null && ver.code < installedCode) "down" else if (ver.anti.isNotEmpty()) "anti" else ""; if (ask == "") install() }, Modifier.width(180.dp).height(48.dp), enabled = busy == "") { Text(busy.ifEmpty { t("install", lang) }) }
             val launch = ctx.packageManager.getLaunchIntentForPackage(app.id)
             if (installed && launch != null) TextButton({ ctx.startActivity(launch) }) { Text(t("open", lang)) }
             Spacer(Modifier.weight(1f))
             Text("%.1f MB".format(ver.size / 1048576.0), fontWeight = FontWeight.SemiBold)
         }
+        AntiCard(ver.anti, lang)
+        if (ask != "") Confirm(ask, app.id, ver.anti, lang, { ask = "" }) { ask = ""; install() }
+        if (ver.notes != "") Text(ver.notes, Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
         if (error != "") Text(error, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
-        if (app.shots.isNotEmpty()) {
-            val pager = rememberPagerState { app.shots.size }
-            HorizontalPager(pager, Modifier.height(420.dp), contentPadding = PaddingValues(horizontal = 80.dp)) { i ->
-                AsyncImage(app.shots[i], null, Modifier.fillMaxSize().graphicsLayer {
-                    val s = 1f - .12f * abs(pager.getOffsetDistanceInPages(i)).coerceAtMost(1f)
-                    scaleX = s; scaleY = s
-                }.clip(RoundedCornerShape(20.dp)), contentScale = ContentScale.Fit)
-            }
-        }
+        Gallery(app.shots)
         Row(Modifier.padding(16.dp, 16.dp, 16.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(t("about", lang), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             if (lang != "en") {
@@ -327,7 +307,7 @@ fun Detail(app: App, lang: String, installed: Boolean, starred: Boolean, star: (
                 Switch(translating, { translating = it })
             }
         }
-        Text(if (translating) tr(original, lang) else original, Modifier.padding(horizontal = 16.dp).animateContentSize(),
+        Text(if (translating) result else original, Modifier.padding(horizontal = 16.dp).animateContentSize(),
             maxLines = if (expanded) Int.MAX_VALUE else 4, overflow = TextOverflow.Ellipsis, color = Color.LightGray)
         if (!expanded) TextButton({ expanded = true }, Modifier.align(Alignment.CenterHorizontally)) { Text(t("more", lang)) }
         Title(t("versions", lang))

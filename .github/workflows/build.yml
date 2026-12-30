@@ -16,11 +16,11 @@ jobs:
           KEYSTORE: ${{ secrets.KEYSTORE }}
         run: |
           if [ -n "$KEYSTORE" ]; then mkdir -p ~/.android; echo "$KEYSTORE" | base64 -d > ~/.android/debug.keystore; fi
-      - run: gradle assembleDebug
+      - run: gradle assembleRelease
       - name: Rilis
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          APK="HixelS-0.2.$GITHUB_RUN_NUMBER.apk"
-          cp app/build/outputs/apk/debug/app-debug.apk "$APK"
-          gh release create "v0.2.$GITHUB_RUN_NUMBER" "$APK" --title "HixelS 0.2.$GITHUB_RUN_NUMBER" --target "$GITHUB_SHA"
+          APK="HixelS-0.4.$GITHUB_RUN_NUMBER.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$APK"
+          gh release create "v0.4.$GITHUB_RUN_NUMBER" "$APK" --title "HixelS 0.4.$GITHUB_RUN_NUMBER" --target "$GITHUB_SHA"

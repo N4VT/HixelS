@@ -13,23 +13,34 @@ import java.util.concurrent.ConcurrentHashMap
 private val memory = ConcurrentHashMap<String, String>()
 private val limit = Semaphore(4)
 
-// Endpoint web Google Translate (tidak resmi), tanpa unduhan model
+private fun fetch(url: String): String {
+    val c = URL(url).openConnection() as HttpURLConnection
+    c.connectTimeout = 6000; c.readTimeout = 8000
+    c.setRequestProperty("User-Agent", "Mozilla/5.0")
+    check(c.responseCode == 200) { "HTTP ${c.responseCode}" }
+    return c.inputStream.bufferedReader().use { it.readText() }
+}
+
+// Dua endpoint Google tidak resmi; yang kedua sebagai cadangan
 private fun request(text: String, target: String): String {
-    val c = URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$target&dt=t")
-        .openConnection() as HttpURLConnection
-    c.connectTimeout = 10000; c.readTimeout = 15000; c.doOutput = true
-    c.outputStream.use { it.write(("q=" + URLEncoder.encode(text, "UTF-8")).toByteArray()) }
-    val parts = JSONArray(c.inputStream.bufferedReader().use { it.readText() }).getJSONArray(0)
-    return (0 until parts.length()).joinToString("") { parts.getJSONArray(it).getString(0) }
+    val q = URLEncoder.encode(text, "UTF-8")
+    return try {
+        val p = JSONArray(fetch("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$target&dt=t&q=$q")).getJSONArray(0)
+        (0 until p.length()).joinToString("") { p.getJSONArray(it).getString(0) }
+    } catch (e: Exception) {
+        JSONArray(fetch("https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=$target&q=$q")).getJSONArray(0).getString(0)
+    }
 }
 
 suspend fun translate(text: String, target: String): String = withContext(Dispatchers.IO) {
-    memory["$target|$text"] ?: limit.withPermit {
+    memory["$target|$text"] ?: run {
+        if (text.length < 200) limit.withPermit { request(text, target).also { memory["$target|$text"] = it } } else {
         val chunks = mutableListOf("")
         text.split("\n").forEach { line ->
-            if (chunks.last().length + line.length > 3000) chunks.add(line)
+            if (chunks.last().length + line.length > 1200) chunks.add(line)
             else chunks[chunks.lastIndex] = if (chunks.last().isEmpty()) line else chunks.last() + "\n" + line
         }
         chunks.joinToString("\n") { request(it, target) }.also { memory["$target|$text"] = it }
+        }
     }
 }

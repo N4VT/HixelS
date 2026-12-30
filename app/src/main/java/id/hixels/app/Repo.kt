@@ -13,11 +13,11 @@ import java.security.MessageDigest
 
 const val REPO = "https://f-droid.org/repo"
 
-data class Ver(val name: String, val code: Long, val apk: String, val sha256: String, val size: Long)
+data class Ver(val name: String, val code: Long, val apk: String, val sha256: String, val size: Long, val notes: String, val anti: List<String>)
 data class App(
     val id: String, val name: Map<*, *>, val summary: Map<*, *>, val desc: Map<*, *>,
     val icon: String, val banner: String, val shots: List<String>, val author: String,
-    val categories: List<String>, val added: Long, val updated: Long, val versions: List<Ver>
+    val categories: List<String>, val added: Long, val updated: Long, val versions: List<Ver>, val license: String
 )
 
 fun Map<*, *>.local(lang: String): String =
@@ -67,7 +67,7 @@ private fun toApp(id: String, pkg: Map<*, *>): App? {
             (abi == null || abi.any { it in Build.SUPPORTED_ABIS })
     }.map { v ->
         val m = v["manifest"].map(); val f = v["file"].map()
-        Ver("${m["versionName"]}", m["versionCode"].long(), "${f["name"]}", "${f["sha256"]}", f["size"].long())
+        Ver("${m["versionName"]}", m["versionCode"].long(), "${f["name"]}", "${f["sha256"]}", f["size"].long(), v["whatsNew"].localized()?.toString() ?: "", v["antiFeatures"].map().keys.map { "$it" })
     }.sortedByDescending { it.code }.take(5)
     if (versions.isEmpty()) return null
     val shots = meta["screenshots"].map()["phone"].localized() as? List<*>
@@ -76,7 +76,7 @@ private fun toApp(id: String, pkg: Map<*, *>): App? {
         meta["icon"].localized().path(), meta["featureGraphic"].localized().path(),
         shots?.take(6)?.map { it.path() } ?: emptyList(), meta["authorName"]?.toString() ?: "",
         (meta["categories"] as? List<*>)?.map { "$it" } ?: emptyList(),
-        meta["added"].long(), meta["lastUpdated"].long(), versions
+        meta["added"].long(), meta["lastUpdated"].long(), versions, meta["license"]?.toString() ?: ""
     )
 }
 
@@ -101,7 +101,8 @@ private fun save(file: File, apps: List<App>) {
             str(a.id); text(a.name); text(a.summary); text(a.desc); str(a.icon); str(a.banner)
             list(a.shots) { str(it) }; str(a.author); list(a.categories) { str(it) }
             writeLong(a.added); writeLong(a.updated)
-            list(a.versions) { str(it.name); writeLong(it.code); str(it.apk); str(it.sha256); writeLong(it.size) }
+            list(a.versions) { str(it.name); writeLong(it.code); str(it.apk); str(it.sha256); writeLong(it.size); str(it.notes); list(it.anti) { s -> str(s) } }
+            str(a.license)
         }
     }
     check(tmp.renameTo(file))
@@ -110,12 +111,12 @@ private fun save(file: File, apps: List<App>) {
 private fun read(file: File) = DataInputStream(file.inputStream().buffered()).use { i ->
     i.list {
         App(str(), text(), text(), text(), str(), str(), list { str() }, str(), list { str() },
-            readLong(), readLong(), list { Ver(str(), readLong(), str(), str(), readLong()) })
+            readLong(), readLong(), list { Ver(str(), readLong(), str(), str(), readLong(), str(), list { str() }) }, str())
     }
 }
 
 fun loadApps(ctx: Context, refresh: Boolean, progress: (Progress) -> Unit): List<App> {
-    val cache = File(ctx.filesDir, "catalog2.bin")
+    val cache = File(ctx.filesDir, "catalog3.bin")
     if (!refresh && cache.exists()) runCatching { return read(cache) }
     progress(Progress("download"))
     val size = runCatching {
