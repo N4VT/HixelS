@@ -13,20 +13,19 @@ import java.security.MessageDigest
 
 const val REPO = "https://f-droid.org/repo"
 
+data class Ver(val name: String, val code: Long, val apk: String, val sha256: String, val size: Long)
 data class App(
     val id: String, val name: Map<*, *>, val summary: Map<*, *>, val desc: Map<*, *>,
-    val icon: Map<*, *>, val version: String, val apk: String, val sha256: String, val updated: Long
+    val icon: String, val banner: String, val shots: List<String>, val author: String,
+    val categories: List<String>, val added: Long, val updated: Long, val versions: List<Ver>
 )
 
 fun Map<*, *>.local(lang: String): String =
     (entries.firstOrNull { "${it.key}".startsWith(lang) }?.value ?: this["en-US"] ?: values.firstOrNull())
         ?.toString() ?: ""
 
-fun App.iconUrl(lang: String): String? {
-    val file = (icon.entries.firstOrNull { "${it.key}".startsWith(lang) }?.value
-        ?: icon["en-US"] ?: icon.values.firstOrNull()) as? Map<*, *>
-    return file?.get("name")?.let { REPO + it }
-}
+private fun Any?.localized(): Any? = map().let { it["en-US"] ?: it.values.firstOrNull() }
+private fun Any?.path() = map()["name"]?.let { REPO + it } ?: ""
 
 fun download(url: String, target: File, onBytes: (Long) -> Unit = {}) {
     val tmp = File(target.path + ".part")
@@ -56,22 +55,28 @@ private fun JsonReader.value(): Any? = when (peek()) {
 
 private fun Any?.map(): Map<*, *> = this as? Map<*, *> ?: emptyMap<Any, Any>()
 
+private fun Any?.long() = this?.toString()?.toLongOrNull() ?: 0L
+
 private fun toApp(id: String, pkg: Map<*, *>): App? {
     val meta = pkg["metadata"].map()
-    // Versi stabil terbaru yang cocok dengan Android dan CPU perangkat
-    val best = pkg["versions"].map().values.map { it.map() }.filter { v ->
+    val versions = pkg["versions"].map().values.map { it.map() }.filter { v ->
         val m = v["manifest"].map()
-        val min = m["usesSdk"].map()["minSdkVersion"]?.toString()?.toIntOrNull() ?: 1
         val abi = m["nativecode"] as? List<*>
-        (v["releaseChannels"] as? List<*>).isNullOrEmpty() && min <= Build.VERSION.SDK_INT &&
+        (v["releaseChannels"] as? List<*>).isNullOrEmpty() &&
+            m["usesSdk"].map()["minSdkVersion"].long() <= Build.VERSION.SDK_INT &&
             (abi == null || abi.any { it in Build.SUPPORTED_ABIS })
-    }.maxByOrNull { it["manifest"].map()["versionCode"].toString().toLong() } ?: return null
-    val file = best["file"].map()
+    }.map { v ->
+        val m = v["manifest"].map(); val f = v["file"].map()
+        Ver("${m["versionName"]}", m["versionCode"].long(), "${f["name"]}", "${f["sha256"]}", f["size"].long())
+    }.sortedByDescending { it.code }.take(5)
+    if (versions.isEmpty()) return null
+    val shots = meta["screenshots"].map()["phone"].localized() as? List<*>
     return App(
-        id, meta["name"].map().slim(), meta["summary"].map().slim(), meta["description"].map().slim(), meta["icon"].map().slim(),
-        best["manifest"].map()["versionName"]?.toString() ?: "",
-        file["name"].toString(), file["sha256"].toString(),
-        meta["lastUpdated"]?.toString()?.toLongOrNull() ?: 0
+        id, meta["name"].map().slim(), meta["summary"].map().slim(), meta["description"].map().slim(),
+        meta["icon"].localized().path(), meta["featureGraphic"].localized().path(),
+        shots?.take(6)?.map { it.path() } ?: emptyList(), meta["authorName"]?.toString() ?: "",
+        (meta["categories"] as? List<*>)?.map { "$it" } ?: emptyList(),
+        meta["added"].long(), meta["lastUpdated"].long(), versions
     )
 }
 
@@ -85,29 +90,32 @@ private fun DataInputStream.str() = String(ByteArray(readInt()).also { readFully
 private fun DataOutputStream.text(m: Map<*, *>) { writeInt(m.size); m.forEach { str("${it.key}"); str("${it.value}") } }
 private fun DataInputStream.text(): Map<String, String> = List(readInt()) { str() to str() }.toMap()
 
+private fun <T> DataOutputStream.list(l: List<T>, f: DataOutputStream.(T) -> Unit) { writeInt(l.size); l.forEach { f(it) } }
+private fun <T> DataInputStream.list(f: DataInputStream.() -> T): List<T> = List(readInt()) { f() }
+
 // Katalog ringkas: dibaca langsung saat aplikasi dibuka
 private fun save(file: File, apps: List<App>) {
     val tmp = File(file.path + ".part")
     DataOutputStream(tmp.outputStream().buffered()).use { o ->
-        o.writeInt(apps.size)
-        apps.forEach { a ->
-            o.str(a.id); o.text(a.name); o.text(a.summary); o.text(a.desc)
-            o.text(a.icon.mapValues { (it.value as? Map<*, *>)?.get("name") ?: "" })
-            o.str(a.version); o.str(a.apk); o.str(a.sha256); o.writeLong(a.updated)
+        o.list(apps) { a ->
+            str(a.id); text(a.name); text(a.summary); text(a.desc); str(a.icon); str(a.banner)
+            list(a.shots) { str(it) }; str(a.author); list(a.categories) { str(it) }
+            writeLong(a.added); writeLong(a.updated)
+            list(a.versions) { str(it.name); writeLong(it.code); str(it.apk); str(it.sha256); writeLong(it.size) }
         }
     }
     check(tmp.renameTo(file))
 }
 
 private fun read(file: File) = DataInputStream(file.inputStream().buffered()).use { i ->
-    List(i.readInt()) {
-        App(i.str(), i.text(), i.text(), i.text(), i.text().mapValues { mapOf("name" to it.value) },
-            i.str(), i.str(), i.str(), i.readLong())
+    i.list {
+        App(str(), text(), text(), text(), str(), str(), list { str() }, str(), list { str() },
+            readLong(), readLong(), list { Ver(str(), readLong(), str(), str(), readLong()) })
     }
 }
 
 fun loadApps(ctx: Context, refresh: Boolean, progress: (Progress) -> Unit): List<App> {
-    val cache = File(ctx.filesDir, "catalog.bin")
+    val cache = File(ctx.filesDir, "catalog2.bin")
     if (!refresh && cache.exists()) runCatching { return read(cache) }
     progress(Progress("download"))
     val size = runCatching {
@@ -141,15 +149,15 @@ fun loadApps(ctx: Context, refresh: Boolean, progress: (Progress) -> Unit): List
     return apps
 }
 
-fun fetchApk(ctx: Context, app: App): File {
+fun fetchApk(ctx: Context, app: App, v: Ver, onBytes: (Long) -> Unit): File {
     val out = File(ctx.cacheDir, "${app.id}.apk")
-    download(REPO + app.apk, out)
+    download(REPO + v.apk, out, onBytes)
     val md = MessageDigest.getInstance("SHA-256")
     out.inputStream().use { i ->
         val buf = ByteArray(65536)
         while (true) { val n = i.read(buf); if (n < 0) break; md.update(buf, 0, n) }
     }
     val hex = md.digest().joinToString("") { "%02x".format(it) }
-    if (hex != app.sha256) { out.delete(); error("SHA-256 mismatch") }
+    if (hex != v.sha256) { out.delete(); error("SHA-256 mismatch") }
     return out
 }
